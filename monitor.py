@@ -20,11 +20,15 @@ SOURCES = [
 
 KEYWORDS = [
     "sağlık bakanlığı",
+    "personel",
+    "sözleşmeli",
     "hemşire",
-    "sözleşmeli sağlık",
+    "tabip",
+    "sağlık personeli",
     "tercih kılavuzu",
     "kpss",
     "atama",
+    "alım",
 ]
 
 STATE_FILE = Path("seen_announcements.json")
@@ -151,7 +155,7 @@ def main() -> None:
         send_telegram_message(
             bot_token,
             chat_id,
-            "Duyuru takip botu başlatıldı ve mevcut duyurular kaydedildi. Yeni eşleşen duyurularda haber vereceğim.",
+            "Duyuru takip botu başlatıldı ve mevcut duyurular kaydedildi. Alımlarla ilgili yeni duyuru çıktığında haber vereceğim.",
         )
         return
 
@@ -166,7 +170,7 @@ def main() -> None:
         time.sleep(0.4)
 
     if failed_sources:
-        print(f"[UYARI] Bu çalıştırmada erişilemeyen kaynaklar: {', '.join(failed_sources)}")
+        print(f"[UYARI] Erişilemeyen kaynaklar: {', '.join(failed_sources)}")
 
 
 if __name__ == "__main__":
