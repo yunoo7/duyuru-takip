@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -32,6 +33,10 @@ KEYWORDS = [
 ]
 
 STATE_FILE = Path("seen_announcements.json")
+MAX_SEEN_ENTRIES = 1000
+MAX_SEEN_DAYS = 90
+TR_TZ = timezone(timedelta(hours=3))
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -47,16 +52,92 @@ def normalize_tr(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").lower()
 
 
-def load_seen() -> set[str]:
+def now_tr() -> datetime:
+    return datetime.now(TR_TZ)
+
+
+def now_iso() -> str:
+    return now_tr().isoformat(timespec="seconds")
+
+
+def parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=TR_TZ)
+        return dt.astimezone(TR_TZ)
+    except ValueError:
+        return None
+
+
+def load_seen() -> dict[str, dict]:
     if not STATE_FILE.exists():
-        return set()
+        return {}
     data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    return set(data)
+    fallback_ts = now_iso()
+
+    if isinstance(data, list):
+        return {
+            item_id: {
+                "title": None,
+                "source": None,
+                "url": None,
+                "seen_at": fallback_ts,
+            }
+            for item_id in data
+            if isinstance(item_id, str)
+        }
+
+    if isinstance(data, dict):
+        normalized = {}
+        for item_id, meta in data.items():
+            if not isinstance(item_id, str) or not isinstance(meta, dict):
+                continue
+            seen_at = meta.get("seen_at")
+            if not parse_iso(seen_at):
+                seen_at = fallback_ts
+            normalized[item_id] = {
+                "title": meta.get("title"),
+                "source": meta.get("source"),
+                "url": meta.get("url"),
+                "seen_at": seen_at,
+            }
+        return normalized
+
+    return {}
 
 
-def save_seen(seen_ids: set[str]) -> None:
+def prune_seen(
+    seen_map: dict[str, dict],
+    max_entries: int = MAX_SEEN_ENTRIES,
+    max_days: int = MAX_SEEN_DAYS,
+) -> dict[str, dict]:
+    cutoff = now_tr() - timedelta(days=max_days)
+    kept: dict[str, dict] = {}
+
+    for item_id, meta in seen_map.items():
+        seen_dt = parse_iso(meta.get("seen_at"))
+        if seen_dt is None or seen_dt >= cutoff:
+            kept[item_id] = meta
+
+    if len(kept) > max_entries:
+        sorted_items = sorted(
+            kept.items(),
+            key=lambda kv: parse_iso(kv[1].get("seen_at")) or datetime.min.replace(tzinfo=TR_TZ),
+        )
+        excess = len(kept) - max_entries
+        for item_id, _ in sorted_items[:excess]:
+            kept.pop(item_id, None)
+
+    return kept
+
+
+def save_seen(seen_map: dict[str, dict]) -> None:
+    ordered = {k: seen_map[k] for k in sorted(seen_map.keys())}
     STATE_FILE.write_text(
-        json.dumps(sorted(seen_ids), ensure_ascii=False, indent=2),
+        json.dumps(ordered, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -123,8 +204,8 @@ def main() -> None:
     bot_token = os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
-    seen_ids = load_seen()
-    is_first_run = len(seen_ids) == 0
+    seen_map = load_seen()
+    is_first_run = len(seen_map) == 0
     new_matches = []
     failed_sources = []
 
@@ -138,9 +219,15 @@ def main() -> None:
 
         for item in candidates:
             item_id = make_id(source["name"], item["title"], item["url"])
-            if item_id in seen_ids:
+            if item_id in seen_map:
                 continue
-            seen_ids.add(item_id)
+
+            seen_map[item_id] = {
+                "title": item["title"],
+                "source": source["name"],
+                "url": item["url"],
+                "seen_at": now_iso(),
+            }
 
             if not is_first_run and matches_keywords(item["title"]):
                 new_matches.append({
@@ -149,7 +236,8 @@ def main() -> None:
                     "url": item["url"],
                 })
 
-    save_seen(seen_ids)
+    seen_map = prune_seen(seen_map)
+    save_seen(seen_map)
 
     if is_first_run:
         send_telegram_message(
