@@ -38,10 +38,9 @@ jobs:
       - name: Güncel duyuru kaydını kaydet
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add seen_announcements.json
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen_announcements.json || true
           if ! git diff --staged --quiet; then
-            git commit -m "Update seen announcements"
-            git pull --rebase --autostash origin HEAD
+            git commit -m "Update seen announcements [skip ci]"
             git push
           fi
