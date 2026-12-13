@@ -2,7 +2,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from urllib.parse import urljoin
+import time
+from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
@@ -28,8 +29,18 @@ KEYWORDS = [
 
 STATE_FILE = Path("seen_announcements.json")
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
 }
+IGNORED_SCHEMES = {"", "javascript", "mailto", "tel"}
+
+
+def normalize_tr(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower()
 
 
 def load_seen() -> set[str]:
@@ -52,23 +63,44 @@ def make_id(source_name: str, title: str, link: str) -> str:
 
 
 def matches_keywords(text: str) -> bool:
-    lowered = text.lower()
-    return any(kw in lowered for kw in KEYWORDS)
+    lowered = normalize_tr(text)
+    return any(normalize_tr(kw) in lowered for kw in KEYWORDS)
+
+
+def is_valid_href(href: str) -> bool:
+    cleaned = href.strip()
+    if not cleaned or cleaned.startswith("#"):
+        return False
+    scheme = urlparse(cleaned).scheme.lower()
+    return scheme not in IGNORED_SCHEMES
 
 
 def fetch_candidates(source: dict) -> list[dict]:
     resp = requests.get(source["url"], headers=HEADERS, timeout=25)
     resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
+    resp.encoding = resp.apparent_encoding or "utf-8"
 
+    soup = BeautifulSoup(resp.text, "html.parser")
+    seen_in_page = set()
     items = []
+
     for a_tag in soup.find_all("a", href=True):
-        title = " ".join(a_tag.get_text(" ", strip=True).split())
         href = a_tag["href"].strip()
+        if not is_valid_href(href):
+            continue
+
+        title = " ".join(a_tag.get_text(" ", strip=True).split())
         if len(title) < 12:
             continue
+
         full_url = urljoin(source["url"], href)
+        pair_key = (title, full_url)
+        if pair_key in seen_in_page:
+            continue
+        seen_in_page.add(pair_key)
+
         items.append({"title": title, "url": full_url})
+
     return items
 
 
@@ -76,7 +108,7 @@ def send_telegram_message(token: str, chat_id: str, text: str) -> None:
     api_url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
-        "text": text,
+        "text": text[:4096],
         "disable_web_page_preview": False,
     }
     resp = requests.post(api_url, json=payload, timeout=20)
@@ -90,12 +122,14 @@ def main() -> None:
     seen_ids = load_seen()
     is_first_run = len(seen_ids) == 0
     new_matches = []
+    failed_sources = []
 
     for source in SOURCES:
         try:
             candidates = fetch_candidates(source)
         except Exception as exc:
             print(f"[HATA] {source['name']} okunamadı: {exc}")
+            failed_sources.append(source["name"])
             continue
 
         for item in candidates:
@@ -129,6 +163,10 @@ def main() -> None:
             f"Bağlantı: {match['url']}"
         )
         send_telegram_message(bot_token, chat_id, msg)
+        time.sleep(0.4)
+
+    if failed_sources:
+        print(f"[UYARI] Bu çalıştırmada erişilemeyen kaynaklar: {', '.join(failed_sources)}")
 
 
 if __name__ == "__main__":
