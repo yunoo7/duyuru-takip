@@ -13,6 +13,7 @@ STATE_FILE = Path("seen_announcements.json")
 
 MAX_SEEN_ENTRIES = 1000
 MAX_SEEN_DAYS = 90
+REFRESH_DAYS = 30
 TR_TZ = timezone(timedelta(hours=3))
 
 DEFAULT_SOURCES = [
@@ -222,20 +223,34 @@ def main() -> None:
     config = load_config()
     seen_map = load_seen()
     is_first_run = len(seen_map) == 0
+    # İlk kez okunan kaynağın mevcut duyuruları bildirim gönderilmeden kaydedilir.
+    known_sources = {meta.get("source") for meta in seen_map.values()}
+    has_legacy_state = None in known_sources
+    refresh_before = now_tr() - timedelta(days=REFRESH_DAYS)
     new_matches = []
     failed_sources = []
+    ok_count = 0
 
     for source in config["sources"]:
         try:
             candidates = fetch_candidates(source)
+            if not candidates:
+                raise ValueError("sayfada hiç bağlantı bulunamadı")
         except Exception as exc:
             print(f"[HATA] {source['name']} okunamadı: {exc}")
             failed_sources.append(source["name"])
             continue
 
+        ok_count += 1
+        is_new_source = source["name"] not in known_sources and not has_legacy_state
+
         for item in candidates:
             item_id = make_id(source["name"], item["title"], item["url"])
             if item_id in seen_map:
+                # Hâlâ sayfada duran duyuru silinip tekrar "yeni" sayılmasın.
+                seen_dt = parse_iso(seen_map[item_id].get("seen_at"))
+                if seen_dt is None or seen_dt < refresh_before:
+                    seen_map[item_id]["seen_at"] = now_iso()
                 continue
 
             seen_map[item_id] = {
@@ -246,24 +261,14 @@ def main() -> None:
             }
 
             matched_kw = matches_keywords(item["title"], config["keywords"])
-            if not is_first_run and matched_kw:
+            if not is_new_source and matched_kw:
                 new_matches.append({
+                    "id": item_id,
                     "source": source["name"],
                     "title": item["title"],
                     "url": item["url"],
                     "keyword": matched_kw,
                 })
-
-    seen_map = prune_seen(seen_map)
-    save_seen(seen_map)
-
-    if is_first_run:
-        send_telegram_message(
-            bot_token,
-            chat_id,
-            "Duyuru takip botu başlatıldı ve mevcut duyurular kaydedildi. Alımlarla ilgili yeni duyuru çıktığında haber vereceğim.",
-        )
-        return
 
     for match in new_matches:
         msg = (
@@ -273,11 +278,26 @@ def main() -> None:
             f"Kelime: {match['keyword']}\n"
             f"Bağlantı: {match['url']}"
         )
-        send_telegram_message(bot_token, chat_id, msg)
-        time.sleep(0.4)
+        try:
+            send_telegram_message(bot_token, chat_id, msg)
+        except requests.RequestException as exc:
+            # Gönderilemeyen duyuru kaydedilmez, sonraki çalışmada tekrar denenir.
+            # Hata metni bot token'ını içerebildiği için yalnızca türü yazılır.
+            print(f"[HATA] Telegram gönderilemedi: {type(exc).__name__}")
+            seen_map.pop(match["id"], None)
+        time.sleep(1)
+
+    save_seen(prune_seen(seen_map))
+
+    if is_first_run and ok_count:
+        send_telegram_message(
+            bot_token,
+            chat_id,
+            "Duyuru takip botu başlatıldı ve mevcut duyurular kaydedildi. Alımlarla ilgili yeni duyuru çıktığında haber vereceğim.",
+        )
 
     if failed_sources:
-        print(f"[UYARI] Erişilemeyen kaynaklar: {', '.join(failed_sources)}")
+        print(f"::warning::Erişilemeyen kaynaklar: {', '.join(failed_sources)}")
 
 
 if __name__ == "__main__":
