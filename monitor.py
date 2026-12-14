@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 CONFIG_FILE = Path("config.json")
 STATE_FILE = Path("seen_announcements.json")
 
-MAX_SEEN_ENTRIES = 1000
+MAX_SEEN_ENTRIES = 5000
 MAX_SEEN_DAYS = 90
 REFRESH_DAYS = 30
 TR_TZ = timezone(timedelta(hours=3))
@@ -48,7 +48,7 @@ HEADERS = {
     ),
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
 }
-IGNORED_SCHEMES = {"", "javascript", "mailto", "tel"}
+IGNORED_SCHEMES = {"javascript", "mailto", "tel"}
 
 
 def normalize_tr(text: str) -> str:
@@ -99,7 +99,10 @@ def send_telegram_message(token: str, chat_id: str, text: str) -> None:
 def load_seen() -> dict[str, dict]:
     if not STATE_FILE.exists():
         return {}
-    data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    raw = STATE_FILE.read_text(encoding="utf-8").strip()
+    if not raw:
+        return {}
+    data = json.loads(raw)
     fallback_ts = now_iso()
 
     if isinstance(data, list):
