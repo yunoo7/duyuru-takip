@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: duyuru-takip-botu
+  group: duyuru-takip
   cancel-in-progress: false
 
 permissions:
